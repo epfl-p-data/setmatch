@@ -1,5 +1,10 @@
 # setmatch
 
+[![PyPI version](https://img.shields.io/pypi/v/setmatch.svg)](https://pypi.org/project/setmatch/)
+![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Tests](https://github.com/epfl-p-data/setmatch/actions/workflows/tests.yml/badge.svg)](https://github.com/epfl-p-data/setmatch/actions/workflows/tests.yml)
+
 **Which author profiles are the same person?** setmatch answers that for
 publication data: within one source (duplicate profiles) and across
 several (the same researcher in a repository, in OpenAlex, in Scopus…).
