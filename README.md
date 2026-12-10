@@ -1,118 +1,93 @@
 # setmatch
 
-Set-theoretic Bayesian author resolution within and across publication
-sources. The probabilities are computed by random sampling (Markov
-chain Monte Carlo, MCMC), and an LLM can be asked to judge the pairs
-that remain doubtful.
+**Which author profiles are the same person?** setmatch answers that for
+publication data: within one source (duplicate profiles) and across
+several (the same researcher in a repository, in OpenAlex, in Scopus…).
 
-Given one or more publication sources (publications + authorships) and
-optional labeled pairs, setmatch resolves which author profiles represent
-the same real person — within each source (duplicate profiles) and across
-sources — and returns pair probabilities, block probabilities, the
-resolved partition, and review lists.
+You give it publications and their authors, as two tables. It returns,
+for every plausible pair of profiles, the probability that they are one
+person, the resulting groups, and lists of cases worth a human look. It
+works from what the data shows: who signs with whom, which publications
+the sources share, and how the names relate. It needs no training data.
+What you already know (these two are the same, these two are not, these
+identifiers are all different people) can be given as constraints, and
+an LLM can optionally be asked about the pairs that remain doubtful.
 
-## Terminology
-
-| Concept | Name |
-|---|---|
-| A database | **source** — a label of your choice, in a `source` column; any number of them |
-| The entity being resolved | **profile** — a `Ref(source, id)` |
-| One row of authorship | **authorship** = (publication, profile) |
-| A profile's id column | **`profile_id`** (pairs: `profile_id_1` / `profile_id_2` + sources) |
-| Cross-source link via one publication | **publication match** |
-| Any two profiles | **pair** |
-| A pair the model allows to be one person | **edge** (otherwise a **non-edge**) |
-| A pair selected to be sent to the judge | **candidate** |
-| Hard same-person pair (human label) | **`must_link`** — probability 1, never revised |
-| Hard different-person pair (human label) | **`cannot_link`** — probability 0, never revised |
-| Profiles known to be all different people | **`distinct`** — no two ever grouped |
-| Soft LLM answer | **verdict** ("yes"/"no" + reliability) |
-| The thing that answers | **judge** (the LLM oracle; concrete class `OpenAICompatibleJudge`) |
-
-## How it works
-
-- Each matched publication produces a **set constraint** `{A, B, C} ↔ {1, 2, 3}`:
-  the two author sets represent the same group of people, the individual
-  mapping initially unknown.  The pairs that can be mapped to each other
-  are the cross pairs whose names overlap (an author with no name at all,
-  in a paper of up to 10 authors a side, can be mapped to anyone).
-- Two profiles are **compatible** when their names have something in
-  common — a word, or two long words one letter apart — or when an edge
-  joins them (a must-link, a judge's "yes").  Only compatible profiles
-  are ever one person: "Y. Zhang" and "Julien Lambert" are not,
-  whatever chain of namesakes runs between them.  A must-link group is
-  one person with all its names; a changed name with nothing in common
-  with the old one needs a must-link.
-- A global **same-person relation** over all profiles of all sources is
-  inferred as a Bayesian posterior over partitions of the profiles.  Every
-  block of a sampled partition must induce a connected subgraph over the
-  edges and hold profiles that are compatible two by two; LLM verdicts enter the likelihood as soft evidence, and
-  within-source co-occurrence (profiles sharing a publication) as negative
-  evidence — a co-authored paper is a reason for two profiles to be
-  different people, never an edge.
-- **Priors** combine a size-dependent structural base for publication
-  matches (the default sparsity prior otherwise) with a name-similarity
-  lift from IDF-weighted token overlap (a `name` column) — scored as the
-  best match over all name variants of each profile — added on the
-  log-odds scale; the likelihood (shared publications, co-occurrence) is
-  what corrects them.  A name alone does not merge two profiles: within
-  a source, two profiles whose names match but who share no co-author
-  and no counterpart in another source stay a possible pair, which the
-  judge can be asked about, but the name adds no weight.
-- **`must_link` / `cannot_link`** are hard constraints: probability 1 or 0,
-  never revised by inference.  **`distinct`** (`profile_id, source`) is a
-  list of profiles known to be all different people, such as the
-  entries of a register with one entry per person: a `cannot_link`
-  between every two, without writing the pairs.  The register can be
-  wrong and the run does not correct it: `out.review_distinct` lists the
-  pairs of distinct profiles the data would have linked, with how much
-  their names share (`name_overlap`) and how many profiles are linked
-  to both (`shared_links`) — one person entered twice shows up at the
-  top.  Profiles with no edge at all are
-  singleton components and appear in the block-probabilities frame at 1.0.
-- **Large publications**: from `large_publication_authors` authors on,
-  a publication counts only for its authors
-  who also appear in a smaller one, and for those you name in `distinct`,
-  `must_link`, `cannot_link` or `verdicts`.  The others, the members of
-  a collaboration who sign nothing else, are left out of the run and of
-  its results (`out.stats.left_out_profiles` counts them).  A paper with
-  thousands of authors links each of them to every namesake on it, and a
-  few hundred such papers tie tens of thousands of profiles into one
-  component that takes hours to sample.  `None` keeps every author.
-- The profiles fall into **components**: groups that no edge and no
-  constraint connects to each other, so each can be worked out on its
-  own.  A component of at most `exact_max_nodes` profiles is **enumerated
-  exactly**:
-  every way of grouping its profiles is scored.  A larger one is
-  **sampled**: a chain of random moves — split a group in two, merge two
-  groups (Jain–Neal 2004 split-merge), or move one profile to another
-  group — visits the groupings in proportion to their probability, and
-  the probability of a pair is the share of the chain's time it spent
-  together.
+The method is Bayesian: the probabilities are those of a model over all
+ways of grouping the profiles, computed exactly for small groups and by
+random sampling (Markov chain Monte Carlo) for large ones.
 
 ## Install
 
 ```bash
-pip install -e .            # library
-pip install -e ".[dev]"     # + pytest, ruff
+pip install setmatch
 ```
 
-## Quickstart
+Python 3.10 or later. It depends on numpy, pandas and the `openai`
+client (used only if you ask a judge).
+
+## A first example
+
+Two sources describe the same three papers, each with its own author
+identifiers. One paper is by a Marc Dupont, the others by a Marie Dupont.
 
 ```python
 import pandas as pd
 import setmatch as sm
 
+# Two sources describing the same three papers, with their own author IDs.
+publications = pd.DataFrame({
+    "publication_id": ["r1", "r2", "r3", "o1", "o2", "o3"],
+    "source":         ["repository"] * 3 + ["openalex"] * 3,
+    "doi":            ["10.1/a", "10.1/b", "10.1/c"] * 2,
+})
+authorships = pd.DataFrame({
+    "publication_id": ["r1", "r1", "r2", "r2", "r3", "o1", "o1", "o2", "o2", "o3"],
+    "source":         ["repository"] * 5 + ["openalex"] * 5,
+    "profile_id":     ["p1", "p2", "p1", "p3", "p4", "A1", "A2", "A1", "A3", "A4"],
+    "name":           ["Dupont, Marie", "Larsen, Nova", "Dupont, M.", "Okafor, Chidi", "Dupont, Marc",
+                       "Marie Dupont", "Nova Larsen", "M. Dupont", "C. Okafor", "Marc Dupont"],
+})
+
+out = sm.resolve(publications, authorships, seed=42)
+print(out.partition.sort_values(["block_id", "source"]).to_string(index=False))
+print()
+print(out.pair_probabilities[["name_1", "name_2", "probability"]].round(3).to_string(index=False))
+```
+
+```
+ block_id     source profile_id          name
+        0   openalex         A1     M. Dupont
+        0 repository         p1    Dupont, M.
+        1   openalex         A2   Nova Larsen
+        1 repository         p2  Larsen, Nova
+        2   openalex         A3     C. Okafor
+        2 repository         p3 Okafor, Chidi
+        3   openalex         A4   Marc Dupont
+        3 repository         p4  Dupont, Marc
+
+     name_1        name_2  probability
+  M. Dupont    Dupont, M.        0.999
+Marc Dupont  Dupont, Marc        0.999
+Nova Larsen  Larsen, Nova        0.998
+  C. Okafor Okafor, Chidi        0.976
+```
+
+Each profile of one source is paired with its counterpart in the other,
+and the two Duponts stay two people: they share a surname and an
+initial, but no publication and no co-author.
+
+## What you give it
+
+```python
 out = sm.resolve(
     publications,                # columns: publication_id, source [, doi]
     authorships,                 # columns: publication_id, profile_id, source [, name]
-    must_link=df_same,           # optional: profile_id_1, source_1,
-                                 # profile_id_2, source_2
-    cannot_link=df_different,
-    match_reliability=0.95,      # settings are flat keyword arguments
-    max_rounds=1,
+    must_link=df_same,           # optional: profile_id_1, source_1, profile_id_2, source_2
+    cannot_link=df_different,    # optional, same columns
+    distinct=df_register,        # optional: profile_id, source
     seed=42,
-)                               # judge=None (default): plain run, no LLM steps
+)
 ```
 
 The two input frames hold every source together, told apart by the
@@ -133,6 +108,34 @@ source_1, publication_id_2, source_2`, optionally `reliability` and
 sources contributes one factor per pair of its copies, which counts it
 somewhat more than its information warrants.  With one or two sources
 there is no such over-count.
+
+### What you already know
+
+Three optional tables carry certainties, which the model never revises:
+
+- `must_link`: two profiles are one person.
+- `cannot_link`: two profiles are not.
+- `distinct`: a list of profiles known to be all different people, such
+  as the entries of a staff register with one entry per person.
+
+They matter more than any setting. A wrong identifier in the input pulls
+a stranger's profile into a group, and a profile that already mixes
+several people in the source cannot be split by the model.
+
+`must_link` / `cannot_link` pairs are excluded from judge selection and
+from `out.review_pairs` — they are settled by definition, which is what
+makes the run → review → label → re-run loop terminate (label the pairs
+you checked, pass the CSV back in, re-run).  Every pair frame, in and
+out, uses the same four columns — `profile_id_1, source_1, profile_id_2,
+source_2` — so rows of `review_pairs` or `pair_probabilities` are valid
+`must_link` / `cannot_link` rows as they stand; the extra columns are
+ignored.
+
+Sources that share no publication are still reconciled through one they
+both overlap with: a block only has to be connected, so a profile matched
+to a second, which is matched to a third, can join all three.
+
+### Settings
 
 Every setting is a keyword argument of `resolve` with a default; they
 fall into four groups — the model (priors, `name_edge_threshold`,
@@ -157,6 +160,24 @@ is derived from `seed` and the component itself, so the output is
 bit-identical for any number of workers.  A single large component still
 runs on one core.  With `workers` above 1, call `resolve` from a script
 file under `if __name__ == "__main__":`.
+
+## What you get
+
+| Attribute of the result | What it holds |
+|---|---|
+| `out.partition` | The resolved groups: one row per profile with its `block_id` |
+| `out.pair_probabilities` | One row per plausible pair, with the probability that it is one person |
+| `out.block_probabilities` | The probability of each group as a whole |
+| `out.review_pairs` | Confident pairs whose names clearly disagree: check by hand |
+| `out.review_publications` | Publications matched across sources with no author in common |
+| `out.review_unlinked_authors` | Authors of a matched publication with no counterpart on the other side |
+| `out.review_distinct` | Pairs of `distinct` profiles the data would have linked: one person entered twice shows up here |
+| `out.verdicts` | The judge's answers, reusable as input |
+| `out.stats` | Timings and what was left unsettled or out |
+
+`out.to_csv(folder)` writes them all.
+
+In detail:
 
 `out.pair_probabilities` is one row per edge with columns
 `profile_id_1, source_1, name_1, profile_id_2, source_2, name_2,
@@ -189,19 +210,6 @@ a changed or transliterated name, no evidence can bring the two together
 simply absent, as with a truncated author list).  `out.stats` is typed: per-phase timing (`out.stats.timing`),
 and `unsettled_components`.  Name columns show the most
 frequent spelling per profile (short id when a profile has no name).
-
-`must_link` / `cannot_link` pairs are excluded from judge selection and
-from `out.review_pairs` — they are settled by definition, which is what
-makes the run → review → label → re-run loop terminate (label the pairs
-you checked, pass the CSV back in, re-run).  Every pair frame, in and
-out, uses the same four columns — `profile_id_1, source_1, profile_id_2,
-source_2` — so rows of `review_pairs` or `pair_probabilities` are valid
-`must_link` / `cannot_link` rows as they stand; the extra columns are
-ignored.
-
-Sources that share no publication are still reconciled through one they
-both overlap with: a block only has to be connected, so a profile matched
-to a second, which is matched to a third, can join all three.
 
 ## Asking a judge
 
@@ -307,9 +315,107 @@ evidence.  The library logs via `logging`
 (`setmatch.inference.mcmc`, `setmatch.verdicts.judge`, …) — configure the
 level in your CLI/notebook to follow the rounds.
 
+## How it works
+
+- Each matched publication produces a **set constraint** `{A, B, C} ↔ {1, 2, 3}`:
+  the two author sets represent the same group of people, the individual
+  mapping initially unknown.  The pairs that can be mapped to each other
+  are the cross pairs whose names overlap (an author with no name at all,
+  in a paper of up to 10 authors a side, can be mapped to anyone).
+- Two profiles are **compatible** when their names have something in
+  common — a word, or two long words one letter apart — or when an edge
+  joins them (a must-link, a judge's "yes").  Only compatible profiles
+  are ever one person: "Y. Zhang" and "Julien Lambert" are not,
+  whatever chain of namesakes runs between them.  A must-link group is
+  one person with all its names; a changed name with nothing in common
+  with the old one needs a must-link.
+- A global **same-person relation** over all profiles of all sources is
+  inferred as a Bayesian posterior over partitions of the profiles.  Every
+  block of a sampled partition must induce a connected subgraph over the
+  edges and hold profiles that are compatible two by two; LLM verdicts enter the likelihood as soft evidence, and
+  within-source co-occurrence (profiles sharing a publication) as negative
+  evidence — a co-authored paper is a reason for two profiles to be
+  different people, never an edge.
+- **Priors** combine a size-dependent structural base for publication
+  matches (the default sparsity prior otherwise) with a name-similarity
+  lift from IDF-weighted token overlap (a `name` column) — scored as the
+  best match over all name variants of each profile — added on the
+  log-odds scale; the likelihood (shared publications, co-occurrence) is
+  what corrects them.  A name alone does not merge two profiles: within
+  a source, two profiles whose names match but who share no co-author
+  and no counterpart in another source stay a possible pair, which the
+  judge can be asked about, but the name adds no weight.
+- **`must_link` / `cannot_link`** are hard constraints: probability 1 or 0,
+  never revised by inference.  **`distinct`** (`profile_id, source`) is a
+  list of profiles known to be all different people, such as the
+  entries of a register with one entry per person: a `cannot_link`
+  between every two, without writing the pairs.  The register can be
+  wrong and the run does not correct it: `out.review_distinct` lists the
+  pairs of distinct profiles the data would have linked, with how much
+  their names share (`name_overlap`) and how many profiles are linked
+  to both (`shared_links`) — one person entered twice shows up at the
+  top.  Profiles with no edge at all are
+  singleton components and appear in the block-probabilities frame at 1.0.
+- **Large publications**: from `large_publication_authors` authors on,
+  a publication counts only for its authors
+  who also appear in a smaller one, and for those you name in `distinct`,
+  `must_link`, `cannot_link` or `verdicts`.  The others, the members of
+  a collaboration who sign nothing else, are left out of the run and of
+  its results (`out.stats.left_out_profiles` counts them).  A paper with
+  thousands of authors links each of them to every namesake on it, and a
+  few hundred such papers tie tens of thousands of profiles into one
+  component that takes hours to sample.  `None` keeps every author.
+- The profiles fall into **components**: groups that no edge and no
+  constraint connects to each other, so each can be worked out on its
+  own.  A component of at most `exact_max_nodes` profiles is **enumerated
+  exactly**:
+  every way of grouping its profiles is scored.  A larger one is
+  **sampled**: a chain of random moves — split a group in two, merge two
+  groups (Jain–Neal 2004 split-merge), or move one profile to another
+  group — visits the groupings in proportion to their probability, and
+  the probability of a pair is the share of the chain's time it spent
+  together.
+
+## Terminology
+
+| Concept | Name |
+|---|---|
+| A database | **source** — a label of your choice, in a `source` column; any number of them |
+| The entity being resolved | **profile** — a `Ref(source, id)` |
+| One row of authorship | **authorship** = (publication, profile) |
+| A profile's id column | **`profile_id`** (pairs: `profile_id_1` / `profile_id_2` + sources) |
+| Cross-source link via one publication | **publication match** |
+| Any two profiles | **pair** |
+| A pair the model allows to be one person | **edge** (otherwise a **non-edge**) |
+| A pair selected to be sent to the judge | **candidate** |
+| Hard same-person pair (human label) | **`must_link`** — probability 1, never revised |
+| Hard different-person pair (human label) | **`cannot_link`** — probability 0, never revised |
+| Profiles known to be all different people | **`distinct`** — no two ever grouped |
+| Soft LLM answer | **verdict** ("yes"/"no" + reliability) |
+| The thing that answers | **judge** (the LLM oracle; concrete class `OpenAICompatibleJudge`) |
+
+## What to expect
+
+Measured on one university's data (66,000 publications, 297,000 author
+profiles, its repository against OpenAlex):
+
+- **Between two sources it works well.** Scored against ORCID, which the
+  model never sees: 113 of 114 known links found, 113 of the 119 it
+  proposed correct.
+- **Within one source it is much weaker.** Two profiles of the same
+  source merged as one person were right about one time in five on that
+  data; most were authors of large collaborations who share a surname
+  and an initial. Treat within-source merges as suggestions.
+- **Large collaborations are the hard case.** Papers with hundreds of
+  authors tie everyone to every namesake; see `large_publication_authors`.
+- **Time.** About 36 minutes for that data with 8 processes and 5,000
+  questions to a judge.
+
 ## Development
 
 ```bash
+git clone https://github.com/epfl-p-data/setmatch.git && cd setmatch
+pip install -e ".[dev]"   # the library, with pytest and ruff
 pytest tests/ -q        # test suite
 ruff check setmatch tests scripts
 ```
@@ -320,3 +426,7 @@ evidence, the partition model); `inference/` computes the posterior
 (exact or MCMC); `verdicts/` selects candidates and asks the judge;
 `report.py` builds the output frames — plus `scripts/demo_toy.py`, a
 run on a handful of invented publications, and `tests/`.
+
+## Licence
+
+MIT. See `LICENSE`.
