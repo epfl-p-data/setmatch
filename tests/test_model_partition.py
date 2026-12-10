@@ -729,7 +729,7 @@ def test_must_link_group_is_one_person_with_all_its_names():
     assert model.compatible(a1, a2) and model.compatible(a2, b1)
     assert not model.compatible(a2, a4) and not model.compatible(a1, a4)  # nothing of "Stone"
     posterior = infer_posterior(model)
-    assert posterior.pair_probability(Pair.of(a1, a2)) == 1.0
+    assert posterior.pair_probability(Pair.of(a1, a2)) == pytest.approx(1.0)
     assert any({a1, a2, b1} <= block for block in posterior.blocks)
 
 

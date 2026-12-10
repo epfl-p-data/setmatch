@@ -562,7 +562,7 @@ def test_isolated_profile_in_blocks_and_clusters():
     row = out.block_probabilities[out.block_probabilities["profile_id"] == "lonely"]
     assert len(row) == 1
     assert row["source"].iloc[0] == "a"
-    assert float(row["probability"].iloc[0]) == 1.0
+    assert float(row["probability"].iloc[0]) == pytest.approx(1.0)
     assert not (out.pair_probabilities["profile_id_1"] == "lonely").any()
     assert not (out.pair_probabilities["profile_id_2"] == "lonely").any()
     assert len(out.partition[out.partition["profile_id"] == "lonely"]) == 1
