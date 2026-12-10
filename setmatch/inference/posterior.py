@@ -104,10 +104,14 @@ class Posterior:
         object.__setattr__(self, "_by_profile", dict(index))
 
     def pair_probability(self, pair: Pair) -> float:
-        """P the two profiles are co-blocked (a pair marginal)."""
-        return sum(
+        """P the two profiles are co-blocked (a pair marginal).
+
+        Never above 1: the sum of the blocks' probabilities can exceed it
+        by a rounding error (1.0000000000000002), which is not reported.
+        """
+        return min(1.0, sum(
             p for block, p in self._by_profile.get(pair.p, ()) if pair.q in block
-        )
+        ))
 
     def pair_probabilities(
         self, pairs: Iterable[Pair]

@@ -550,3 +550,17 @@ def test_one_to_one_factor_is_a_pair_weight():
             tuple(sorted((index[e.p], index[e.q])))]) if block_of[u] == block_of[v])
         expected = plain + as_term.energy(block_of) + kept.energy(block_of)
         assert data.energy(block_of) == pytest.approx(expected)
+
+
+def test_a_pair_probability_is_never_above_one():
+    """Blocks whose probabilities add up to a hair above 1, by a rounding
+    error, do not give a pair a probability above 1."""
+    from setmatch.inference.posterior import Posterior
+    from setmatch.types import Pair, Ref
+
+    a, b, c = (Ref("s", name) for name in "abc")
+    blocks = {frozenset({a, b}): 0.5, frozenset({a, b, c}): 0.5000000000000002}
+    assert sum(blocks.values()) > 1.0
+    posterior = Posterior(blocks)
+    assert posterior.pair_probability(Pair.of(a, b)) == 1.0
+    assert posterior.pair_probability(Pair.of(a, c)) == 0.5000000000000002
