@@ -1,0 +1,6 @@
+.idea
+data
+*.egg-info
+__pycache__
+.env
+.DS_Store
